@@ -129,7 +129,5 @@ async def test_bad_parameters_and_budget_fail_before_api(monkeypatch):
     with pytest.raises(ValueError):
         await compact.search_messages(77, "hello", limit=-1)
     with pytest.raises(ValueError):
-        await compact.search_messages_batch(
-            77, ["a", "b", "c"], max_output_chars=2000, preview_chars=2000
-        )
+        await compact.search_messages_batch(77, ["a", "b", "c"], max_output_chars=1999)
     read.assert_not_awaited()

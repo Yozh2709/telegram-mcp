@@ -4,6 +4,31 @@ from copy import deepcopy
 import json
 
 
+class OutputBudgetExceeded(ValueError):
+    """No continuation may be advanced when even one record cannot be rendered."""
+
+
+def fit_prefix(count, render):
+    """Largest fitting prefix. Plain message pages grow monotonically in size."""
+    try:
+        return count, render(count)
+    except OutputBudgetExceeded:
+        if count <= 1:
+            raise
+    low, high, best = 1, count - 1, None
+    while low <= high:
+        middle = (low + high) // 2
+        try:
+            value = render(middle)
+            best = (middle, value)
+            low = middle + 1
+        except OutputBudgetExceeded:
+            high = middle - 1
+    if best is None:
+        return 1, render(1)
+    return best
+
+
 def dumps(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
@@ -48,12 +73,17 @@ class MessageOutput:
     def limit(self, requested):
         if type(requested) is not int or not 1 <= requested <= 100:
             raise ValueError("limit/page_size must be between 1 and 100")
-        # Reduce before fetching, not after advancing a global search cursor.
-        return (
-            requested
-            if self.details
-            else min(requested, max(1, (self.budget - 1200) // (self.preview + 450)))
-        )
+        return requested
+
+    def render_fixed(self, payload, **metadata):
+        data = deepcopy(payload)
+        data.update(metadata)
+        data["returned"] = len(data["results"])
+        result = data if self.details else self._compact(data, self.preview)
+        encoded = dumps(result)
+        if not self.details and len(encoded) > self.budget:
+            raise OutputBudgetExceeded("Message response exceeds max_output_chars")
+        return encoded
 
     def render(self, payload, **metadata):
         data = deepcopy(payload)
@@ -65,7 +95,7 @@ class MessageOutput:
             result = self._compact(data, preview)
             if len(dumps(result)) <= self.budget:
                 return dumps(result)
-        raise ValueError(
+        raise OutputBudgetExceeded(
             "Message metadata exceeds max_output_chars. Retry the SAME cursor/page with a smaller "
             "limit/page_size/context_size or a larger budget. No continuation was advanced. "
             "details=true returns full legacy data without compact output limits."
@@ -86,6 +116,13 @@ class MessageOutput:
                 "url_base",
             )
         }
+        if isinstance(output.get("topics"), dict):
+            used_topics = {str(record["topic"]) for record in records if record.get("topic")}
+            output["topics"] = {
+                key: title for key, title in output["topics"].items() if str(key) in used_topics
+            }
+            if not output["topics"]:
+                output.pop("topics")
         known = {(r.get("chat_id", data.get("chat_id")), r.get("id")) for r in records}
 
         def row(record, fallback_chat=None, nested=False):

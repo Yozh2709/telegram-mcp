@@ -729,6 +729,10 @@ async def list_chats(
     archived: Optional[bool] = None,
     with_about: bool = False,
     account: Optional[str] = None,
+    compact_page: bool = False,
+    dialog_offset: int = 0,
+    dialog_scan_limit: int = 200,
+    name_query: Optional[str] = None,
 ) -> str:
     """
     List available chats with metadata.
@@ -755,8 +759,24 @@ async def list_chats(
             return "No chats found matching the criteria."
         cl = get_client(account)
         await ensure_connected(cl)
+        scanned_until = dialog_offset
+        exhausted = False
         try:
-            if is_chat_blocklist_enabled():
+            if compact_page:
+                scan = dialog_scan_limit
+                if not (
+                    name_query
+                    or chat_type
+                    or unread_only
+                    or unmuted_only
+                    or is_chat_allowlist_enabled()
+                    or is_chat_blocklist_enabled()
+                ):
+                    scan = min(scan, limit + 1)
+                dialogs = await cl.get_dialogs(limit=dialog_offset + scan, archived=archived)
+                exhausted = len(dialogs) < dialog_offset + scan
+                dialogs = dialogs[dialog_offset : dialog_offset + scan]
+            elif is_chat_blocklist_enabled():
                 dialogs = []
                 async for dialog in cl.iter_dialogs(archived=archived):
                     if is_chat_allowed(get_marked_id(dialog.entity), dialog.entity):
@@ -772,15 +792,36 @@ async def list_chats(
             )
 
         records = []
-        for dialog in dialogs:
+        for index, dialog in enumerate(dialogs, start=dialog_offset):
+            scanned_until = index + 1
             entity = dialog.entity
 
             if (
-                not is_chat_blocklist_enabled()
-                and is_chat_allowlist_enabled()
+                (compact_page or not is_chat_blocklist_enabled())
+                and (is_chat_allowlist_enabled() or is_chat_blocklist_enabled())
                 and not is_chat_allowed(get_marked_id(entity), entity)
             ):
                 continue
+
+            if name_query:
+
+                def key(value):
+                    return "".join(
+                        char
+                        for char in unicodedata.normalize("NFKC", str(value or "")).casefold()
+                        if char.isalnum()
+                    )
+
+                needle = key(name_query)
+                if not any(
+                    needle in key(value)
+                    for value in (
+                        getattr(entity, "title", None),
+                        person_name(entity),
+                        getattr(entity, "username", None),
+                    )
+                ):
+                    continue
 
             # Filter by type if requested
             current_type = get_entity_filter_type(entity)
@@ -846,7 +887,7 @@ async def list_chats(
             # Optionally fetch per-chat description/bio. Each call is guarded
             # so one failure (permissions, flood, etc.) doesn't abort the whole
             # listing.
-            if with_about:
+            if with_about and (not compact_page or len(records) < limit):
                 about_text = ""
                 try:
                     if isinstance(entity, Channel):
@@ -864,12 +905,26 @@ async def list_chats(
 
                 record["about"] = sanitize_user_content(about_text, max_length=200)
 
+            if compact_page:
+                record["_resume_after"] = index + 1
             records.append(record)
+            if compact_page and len(records) > limit:
+                exhausted = False
+                break
 
-        if not records:
+        if not records and not compact_page:
             return "No chats found matching the criteria."
 
-        return format_tool_result(records)
+        metadata = (
+            {
+                "_scan_next": scanned_until,
+                "_scan_exhausted": exhausted,
+                "scanned": scanned_until - dialog_offset,
+            }
+            if compact_page
+            else None
+        )
+        return format_tool_result(records, metadata=metadata)
     except Exception as e:
         return log_and_format_error(
             "list_chats",

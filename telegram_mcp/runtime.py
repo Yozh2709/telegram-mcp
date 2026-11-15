@@ -928,6 +928,32 @@ _CURRENT_ACCOUNT: ContextVar[Optional[str]] = ContextVar("current_account", defa
 # wedged the breaker on successful calls whose output merely quoted the
 # FloodWait reply prefix.
 _FLOOD_SEEN: ContextVar[bool] = ContextVar("floodgate_flood_seen", default=False)
+_LOCAL_PACING_DEADLINE: ContextVar[Optional[float]] = ContextVar(
+    "local_pacing_deadline", default=None
+)
+
+
+def _pacing_now():
+    return asyncio.get_running_loop().time()
+
+
+def queue_local_pacing(fn):
+    """Interactive read calls may await short local deferrals, within 20s total.
+
+    The legacy Python API and mutation tools keep their existing behavior.
+    Breaker suspensions and genuine FloodWait replies are not retried here.
+    """
+
+    @wraps(fn)
+    async def queued(*args, **kwargs):
+        token = _LOCAL_PACING_DEADLINE.set(_pacing_now() + 20.0)
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            _LOCAL_PACING_DEADLINE.reset(token)
+
+    return queued
+
 
 # Prefix of the reply log_and_format_error returns for a real FloodWaitError;
 # the wrapper uses it to tell flooded results from working ones.
@@ -986,6 +1012,21 @@ def _floodgate_defer(tool_name: str, account: Optional[str]) -> Optional[tuple[f
     except Exception:
         logger.warning("Floodgate check failed; letting the tool call through.")
         return None
+
+
+async def _await_local_pacing(tool_name, account):
+    while True:
+        deferred = _floodgate_defer(tool_name, account)
+        if deferred is None:
+            return None
+        seconds, suspended = deferred
+        deadline = _LOCAL_PACING_DEADLINE.get()
+        if suspended or deadline is None or _pacing_now() + max(0.01, seconds) > deadline:
+            return deferred
+        # A gate deferral granted no RPC. Release any breaker trial before waiting.
+        _floodgate_settle(tool_name, account, "")
+        logger.info("Queueing a read for short local pacing.")
+        await asyncio.sleep(max(0.01, seconds))
 
 
 def _floodgate_rate_limited_message(tool_name: str, retry_after: float) -> str:
@@ -1106,7 +1147,7 @@ def with_account(readonly=False, *, returns_chat_data=False):
                     gate_label = canonical_account_label(account)
                 elif not is_multi_mode() and clients:
                     gate_label = next(iter(clients))
-                defer = _floodgate_defer(fn.__name__, gate_label) if gate_label else None
+                defer = await _await_local_pacing(fn.__name__, gate_label) if gate_label else None
                 if defer is not None:
                     seconds, suspended = defer
                     logger.warning("Floodgate defers the tool call; returning a rate-limit reply.")
@@ -1139,7 +1180,7 @@ def with_account(readonly=False, *, returns_chat_data=False):
                         kw["account"] = label
                         inner_account_token = _CURRENT_ACCOUNT.set(label)
                         try:
-                            per_account_defer = _floodgate_defer(fn.__name__, label)
+                            per_account_defer = await _await_local_pacing(fn.__name__, label)
                             if per_account_defer is not None:
                                 seconds, suspended = per_account_defer
                                 logger.warning(

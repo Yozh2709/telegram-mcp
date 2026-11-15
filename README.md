@@ -13,6 +13,9 @@ Message-reading tools now default to bounded compact JSON: shared `u1` author
 and `c1` chat legends, text previews, message-link bases and safe continuation.
 `search_messages_batch` shares the budget and removes duplicate messages across
 queries. Use `details=true` for complete legacy fields.
+Sender filtering accepts user or posting-channel IDs through `author_id`.
+Pages use their actual JSON size, short local pacing is queued, and
+`search_chats` finds dialogs by name without dumping the full chat list.
 See [compact output and pagination](COMPACT-OUTPUT.md) for parameters and examples.
 
 ## 🤖 MCP in Action

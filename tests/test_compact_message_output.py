@@ -102,7 +102,7 @@ def test_limits_and_private_chat_links():
     assert channel_base(CHAT, "example_group") == "https://t.me/example_group"
     assert channel_base(77, "example_user") is None
     assert channel_base(-777) is None
-    assert MessageOutput().limit(100) < 100
+    assert MessageOutput().limit(100) == 100  # fitting uses actual response size
     assert MessageOutput(details=True).limit(100) == 100
 
 

@@ -622,6 +622,7 @@ async def get_messages(
     page_size: int = 20,
     account: Optional[str] = None,
     as_json: bool = False,
+    offset_id: int = 0,
 ) -> str:
     """
     Get paginated messages from a specific chat.
@@ -656,7 +657,8 @@ async def get_messages(
             )
 
         offset = (page - 1) * page_size
-        messages = await cl.get_messages(entity, limit=page_size, add_offset=offset)
+        params = {"offset_id": offset_id} if offset_id else {}
+        messages = await cl.get_messages(entity, limit=page_size, add_offset=offset, **params)
         if not messages:
             return "No messages found for this page."
         numeric_chat_id = get_marked_id(entity)
@@ -1529,6 +1531,7 @@ async def list_messages(
     to_date: Optional[str] = None,
     account: Optional[str] = None,
     offset_id: int = 0,
+    author_id: Optional[Union[int, str]] = None,
 ) -> str:
     """
     Retrieve messages with optional filters.
@@ -1591,6 +1594,8 @@ async def list_messages(
 
         # Prepare filter parameters
         params = {"offset_id": offset_id} if offset_id else {}
+        if author_id is not None:
+            params["from_user"] = await resolve_input_entity(author_id, cl)
         if search_query:
             # With search, Telethon sends offset_date as messages.search
             # max_date ("sending date smaller than") on the first request only
@@ -2789,6 +2794,7 @@ async def search_messages(
     limit: int = 20,
     account: Optional[str] = None,
     offset_id: int = 0,
+    author_id: Optional[Union[int, str]] = None,
 ) -> str:
     """
     Search for messages in a chat by text.
@@ -2807,6 +2813,8 @@ async def search_messages(
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
         params = {"offset_id": offset_id} if offset_id else {}
+        if author_id is not None:
+            params["from_user"] = await resolve_input_entity(author_id, cl)
         messages = await cl.get_messages(entity, limit=limit, search=query, **params)
 
         numeric_chat_id = get_marked_id(entity)
@@ -2943,6 +2951,7 @@ async def search_global(
     page_size: int = 20,
     account: Optional[str] = None,
     cursor: Optional[str] = None,
+    skip_override: Optional[int] = None,
 ) -> str:
     """
     Search for messages across all of the account's chats by text content.
@@ -2978,7 +2987,7 @@ async def search_global(
 
         # messages.searchGlobal pages with a (rate, peer, id) cursor, not an offset, and
         # message ids repeat across chats, so a page is reached by walking the cursor.
-        skip = (page - 1) * page_size
+        skip = (page - 1) * page_size if skip_override is None else skip_override
         wanted = skip + page_size
         found: List[tuple] = []
         seen = set()

@@ -11,5 +11,6 @@ from telegram_mcp.tools.folders import *
 from telegram_mcp.tools.events import *
 from telegram_mcp.tools.custom_emoji import *
 from telegram_mcp.tools import compact_messages as _compact_messages
+from telegram_mcp.tools import compact_chats as _compact_chats
 
 __all__ = [name for name in globals() if not name.startswith("_")]
