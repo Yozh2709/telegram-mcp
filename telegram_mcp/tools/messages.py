@@ -8,12 +8,36 @@ from telegram_mcp import transcription
 from telegram_mcp.keyboards import CALLBACK_KINDS, keyboard_of
 from telegram_mcp.audit import record_audit_event
 from pydantic import StrictInt
+from telegram_mcp.message_output import channel_base
 
 # Domain used to build message permalinks. Overridable because the default is a
 # single point of failure: on 2026-07-13 the .me registry put t.me on serverHold
 # over an OFAC listing and every t.me link on earth broke for about a day, while
 # telegram.me kept resolving. The domain has been ACTIVE again since 2026-07-14.
 LINK_DOMAIN = os.getenv("TELEGRAM_LINK_DOMAIN", "t.me")
+
+
+def _read_metadata(entity, topics=None, messages=None):
+    metadata = {}
+    cid = get_marked_id(entity)
+    if isinstance(cid, int):
+        metadata["chat_id"] = cid
+    name = getattr(entity, "title", None) or getattr(entity, "first_name", None)
+    username = getattr(entity, "username", None)
+    if isinstance(name, str):
+        metadata["chat_name"] = sanitize_name(name)
+    if isinstance(username, str) and username:
+        metadata["chat_username"] = username
+    base = channel_base(cid, username, LINK_DOMAIN)
+    if base:
+        metadata["url_base"] = base
+    if topics:
+        metadata["topics"] = topics
+    total = getattr(messages, "total", None)
+    if type(total) is int:
+        metadata["total_results"] = total
+    return metadata
+
 
 MESSAGE_NOT_MODIFIED = (
     "Message {message_id} not modified: the new text is the same as the current one."
@@ -327,6 +351,13 @@ def message_to_dict(msg, chat_id: Optional[int] = None, forum: bool = False) -> 
     per response, see topics_for_messages.
     """
     d = {"id": msg.id, "sender": get_sender_name(msg), "date": msg.date}
+    if chat_id is not None:
+        d["chat_id"] = chat_id
+        base = channel_base(
+            chat_id, getattr(getattr(msg, "chat", None), "username", None), LINK_DOMAIN
+        )
+        if base:
+            d["message_url"] = f"{base}/{msg.id}"
 
     sender_id = getattr(msg, "sender_id", None)
     if sender_id is not None:
@@ -586,7 +617,11 @@ def format_message_line(msg, chat_id: Optional[int] = None, forum: bool = False)
 @validate_id("chat_id")
 @flood_category("history")
 async def get_messages(
-    chat_id: Union[int, str], page: int = 1, page_size: int = 20, account: Optional[str] = None
+    chat_id: Union[int, str],
+    page: int = 1,
+    page_size: int = 20,
+    account: Optional[str] = None,
+    as_json: bool = False,
 ) -> str:
     """
     Get paginated messages from a specific chat.
@@ -627,6 +662,10 @@ async def get_messages(
         numeric_chat_id = get_marked_id(entity)
         await transcription.prefetch_transcripts(cl, entity, numeric_chat_id, messages)
         forum = bool(getattr(entity, "forum", False))
+        if as_json:
+            records = [message_to_dict(msg, numeric_chat_id, forum) for msg in messages]
+            topics = await topics_for_messages(cl, entity, messages)
+            return format_tool_result(records, metadata=_read_metadata(entity, topics, messages))
         lines = [format_message_line(msg, numeric_chat_id, forum) for msg in messages]
         topics = await topics_for_messages(cl, entity, messages)
         if topics:
@@ -1489,6 +1528,7 @@ async def list_messages(
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
     account: Optional[str] = None,
+    offset_id: int = 0,
 ) -> str:
     """
     Retrieve messages with optional filters.
@@ -1550,7 +1590,7 @@ async def list_messages(
                 return "Invalid to_date format. Use YYYY-MM-DD."
 
         # Prepare filter parameters
-        params = {}
+        params = {"offset_id": offset_id} if offset_id else {}
         if search_query:
             # With search, Telethon sends offset_date as messages.search
             # max_date ("sending date smaller than") on the first request only
@@ -1581,7 +1621,7 @@ async def list_messages(
                 if from_date_obj:
                     # Walk forward from start date (oldest -> newest)
                     async for msg in cl.iter_messages(
-                        entity, offset_date=from_date_obj, reverse=True
+                        entity, offset_date=from_date_obj, reverse=True, **params
                     ):
                         if to_date_obj and msg.date > to_date_obj:
                             break
@@ -1596,6 +1636,7 @@ async def list_messages(
                         # offset_date is exclusive; +1µs makes to_date inclusive
                         entity,
                         offset_date=to_date_obj + timedelta(microseconds=1),
+                        **params,
                     ):
                         messages.append(msg)
                         if len(messages) >= limit:
@@ -1612,7 +1653,7 @@ async def list_messages(
         forum = bool(getattr(entity, "forum", False))
         records = [message_to_dict(msg, numeric_chat_id, forum) for msg in messages]
         topics = await topics_for_messages(cl, entity, messages)
-        return format_tool_result(records, metadata=topics_metadata(topics))
+        return format_tool_result(records, metadata=_read_metadata(entity, topics, messages))
     except Exception as e:
         return log_and_format_error("list_messages", e, chat_id=chat_id)
 
@@ -1792,21 +1833,28 @@ async def get_message_context(
         cl = get_client(account)
         chat = await resolve_entity(chat_id, cl)
         # Get messages around the specified message
-        messages_before = await cl.get_messages(chat, limit=context_size, max_id=message_id)
+        messages_before = (
+            await cl.get_messages(chat, limit=context_size, max_id=message_id)
+            if context_size
+            else []
+        )
         central_message = await cl.get_messages(chat, ids=message_id)
         # Fix: get_messages(ids=...) returns a single Message, not a list
         if central_message is not None and not isinstance(central_message, list):
             central_message = [central_message]
         elif central_message is None:
             central_message = []
-        messages_after = await cl.get_messages(
-            chat, limit=context_size, min_id=message_id, reverse=True
+        messages_after = (
+            await cl.get_messages(chat, limit=context_size, min_id=message_id, reverse=True)
+            if context_size
+            else []
         )
         if not central_message:
             return f"Message with ID {message_id} not found in chat {chat_id}."
         # Combine messages in chronological order
         all_messages = list(messages_before) + list(central_message) + list(messages_after)
         all_messages.sort(key=lambda m: m.id)
+        known_parents = {msg.id: msg for msg in all_messages}
         numeric_chat_id = get_marked_id(chat)
         records = []
         forum = bool(getattr(chat, "forum", False))
@@ -1817,7 +1865,9 @@ async def get_message_context(
             replied_id = message_reply_id(msg)
             if replied_id:
                 try:
-                    replied_msg = await cl.get_messages(chat, ids=replied_id)
+                    if replied_id not in known_parents:
+                        known_parents[replied_id] = await cl.get_messages(chat, ids=replied_id)
+                    replied_msg = known_parents[replied_id]
                     if replied_msg:
                         record["replied_message"] = message_to_dict(replied_msg, numeric_chat_id)
                 except Exception:
@@ -1825,7 +1875,7 @@ async def get_message_context(
 
             records.append(record)
         metadata = {
-            "chat_id": chat_id,
+            **_read_metadata(chat),
             "target_message_id": message_id,
         }
         topics = await topics_for_messages(cl, chat, all_messages)
@@ -2734,7 +2784,11 @@ async def reply_to_message(
 @validate_id("chat_id")
 @flood_category("history")
 async def search_messages(
-    chat_id: Union[int, str], query: str, limit: int = 20, account: Optional[str] = None
+    chat_id: Union[int, str],
+    query: str,
+    limit: int = 20,
+    account: Optional[str] = None,
+    offset_id: int = 0,
 ) -> str:
     """
     Search for messages in a chat by text.
@@ -2752,14 +2806,15 @@ async def search_messages(
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
-        messages = await cl.get_messages(entity, limit=limit, search=query)
+        params = {"offset_id": offset_id} if offset_id else {}
+        messages = await cl.get_messages(entity, limit=limit, search=query, **params)
 
         numeric_chat_id = get_marked_id(entity)
         await transcription.prefetch_transcripts(cl, entity, numeric_chat_id, messages)
         forum = bool(getattr(entity, "forum", False))
         records = [message_to_dict(msg, numeric_chat_id, forum) for msg in messages]
         topics = await topics_for_messages(cl, entity, messages)
-        return format_tool_result(records, metadata=topics_metadata(topics))
+        return format_tool_result(records, metadata=_read_metadata(entity, topics, messages))
     except Exception as e:
         return log_and_format_error(
             "search_messages", e, chat_id=chat_id, query=query, limit=limit
@@ -2971,6 +3026,7 @@ async def search_global(
             records.append(
                 {
                     "chat_name": sanitize_name(chat_name),
+                    "chat_username": getattr(chat, "username", None),
                     "chat_id": chat_id,
                     **message_to_dict(msg, chat_id),
                 }
@@ -3000,6 +3056,7 @@ async def get_history(
     limit: int = 100,
     account: Optional[str] = None,
     topic_id: Union[int, str, None] = None,
+    offset_id: int = 0,
 ) -> str:
     """
     Get full chat history (up to limit).
@@ -3025,8 +3082,9 @@ async def get_history(
     try:
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
+        params = {"offset_id": offset_id} if offset_id else {}
         if topic_id is None:
-            messages = await cl.get_messages(entity, limit=limit)
+            messages = await cl.get_messages(entity, limit=limit, **params)
         else:
             try:
                 tid = int(topic_id)
@@ -3037,14 +3095,14 @@ async def get_history(
             # reply_to makes Telegram return the topic thread (messages.getReplies).
             # Filtering the last `limit` group messages client-side missed most of a
             # busy forum and every nested reply (their reply_to_msg_id is not the root).
-            messages = await cl.get_messages(entity, limit=limit, reply_to=tid)
+            messages = await cl.get_messages(entity, limit=limit, reply_to=tid, **params)
 
         numeric_chat_id = get_marked_id(entity)
         await transcription.prefetch_transcripts(cl, entity, numeric_chat_id, messages)
         forum = bool(getattr(entity, "forum", False))
         records = [message_to_dict(msg, numeric_chat_id, forum) for msg in messages]
         topics = await topics_for_messages(cl, entity, messages)
-        return format_tool_result(records, metadata=topics_metadata(topics))
+        return format_tool_result(records, metadata=_read_metadata(entity, topics, messages))
     except Exception as e:
         return log_and_format_error(
             "get_history", e, chat_id=chat_id, limit=limit, topic_id=topic_id
@@ -3096,6 +3154,9 @@ async def get_pinned_messages(chat_id: Union[int, str], account: Optional[str] =
             record = {
                 "id": msg.id,
                 "sender": get_sender_info(msg),
+                "sender_id": getattr(msg, "sender_id", None),
+                "username": get_sender_username(msg),
+                "chat_id": get_marked_id(entity),
                 "date": msg.date,
                 "text": sanitize_user_content(msg.message),
                 **get_custom_emoji_metadata(msg),
@@ -3114,7 +3175,7 @@ async def get_pinned_messages(chat_id: Union[int, str], account: Optional[str] =
             records.append(record)
 
         topics = await topics_for_messages(cl, entity, messages)
-        return format_tool_result(records, metadata=topics_metadata(topics))
+        return format_tool_result(records, metadata=_read_metadata(entity, topics, messages))
     except Exception as e:
         return log_and_format_error("get_pinned_messages", e, chat_id=chat_id)
 

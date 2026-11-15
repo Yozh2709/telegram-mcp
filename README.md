@@ -9,6 +9,12 @@
 
 A Telegram integration for Claude, Cursor, and other MCP-compatible clients. It exposes Telegram account, chat, message, contact, media, folder, and admin operations through the [Model Context Protocol](https://modelcontextprotocol.io/) using [Telethon](https://docs.telethon.dev/).
 
+Message-reading tools now default to bounded compact JSON: shared `u1` author
+and `c1` chat legends, text previews, message-link bases and safe continuation.
+`search_messages_batch` shares the budget and removes duplicate messages across
+queries. Use `details=true` for complete legacy fields.
+See [compact output and pagination](COMPACT-OUTPUT.md) for parameters and examples.
+
 ## 🤖 MCP in Action
 
 Basic Telegram MCP usage in Claude:
