@@ -11,10 +11,10 @@ from telegram_mcp.tools import chats as legacy
 from telegram_mcp.tools.compact_messages import Budget
 
 __all__ = []
-ChatLimit = Annotated[int, Field(ge=1, le=200)]
-ScanLimit = Annotated[int, Field(ge=1, le=1000)]
-DialogOffset = Annotated[int, Field(ge=0, le=4999)]
-NameQuery = Annotated[str, Field(min_length=2, max_length=100)]
+ChatLimit = Annotated[int, Field(ge=1, le=200, description="1 to 200 matching chats.")]
+ScanLimit = Annotated[int, Field(ge=1, le=1000, description="1 to 1000 dialogs to scan.")]
+DialogOffset = Annotated[int, Field(ge=0, le=4999, description="Dialog offset from 0 to 4999.")]
+NameQuery = Annotated[str, Field(min_length=2, max_length=100, description="2 to 100 characters.")]
 
 
 async def _dialogs(

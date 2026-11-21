@@ -2811,10 +2811,15 @@ async def search_messages(
     """
     try:
         cl = get_client(account)
-        entity = await resolve_entity(chat_id, cl)
-        params = {"offset_id": offset_id} if offset_id else {}
-        if author_id is not None:
-            params["from_user"] = await resolve_input_entity(author_id, cl)
+        try:
+            entity = await resolve_entity(chat_id, cl)
+            params = {"offset_id": offset_id} if offset_id else {}
+            if author_id is not None:
+                params["from_user"] = await resolve_input_entity(author_id, cl)
+        except (ValueError, *_PEER_ERRORS) as e:
+            return log_and_format_error(
+                "search_messages", e, user_message=SEARCH_TARGET_UNAVAILABLE
+            )
         messages = await cl.get_messages(entity, limit=limit, search=query, **params)
 
         numeric_chat_id = get_marked_id(entity)
@@ -2829,6 +2834,9 @@ async def search_messages(
         )
 
 
+SEARCH_TARGET_UNAVAILABLE = (
+    "Search target unavailable: check the chat ID or username and the optional sender."
+)
 SEARCH_GLOBAL_CHUNK = 100  # messages.searchGlobal returns at most 100 per request
 SEARCH_GLOBAL_MAX_EMPTY_CHUNKS = 3  # cleared megagroups can answer with MessageEmpty only
 

@@ -248,3 +248,19 @@ async def test_real_rate_limit_stops_unscheduled_batch_terms(monkeypatch):
     result = json.loads(await compact.search_messages_batch(77, ["one", "two", "three"]))
     assert read.await_count == 2 and result["partial_failure"]
     assert "Not attempted" in result["queries"]["q3"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_schema_mismatch_survives_batch_failure(monkeypatch):
+    from telethon.errors.common import TypeNotFoundError
+
+    resolve = AsyncMock(side_effect=TypeNotFoundError(0x12345678, b"raw-secret"))
+    monkeypatch.setattr(messages, "get_client", lambda account=None: object())
+    monkeypatch.setattr(messages, "resolve_entity", resolve)
+
+    with pytest.raises(ValueError, match="MTProto schema mismatch") as error:
+        await compact.search_messages_batch(77, ["one", "two", "three"])
+
+    assert resolve.await_count == 1
+    assert str(error.value).count("MTProto schema mismatch") == 1
+    assert "raw-secret" not in str(error.value)

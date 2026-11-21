@@ -98,17 +98,17 @@ async def test_resolve_username_channel_success(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_resolve_username_invalid_empty():
-    res = await resolve_username("   @@@   ")
-    assert "Invalid username" in res
+    with pytest.raises(chats.ToolError, match="Invalid username"):
+        await resolve_username("   @@@   ")
 
 
 @pytest.mark.asyncio
 async def test_resolve_username_error_handling(monkeypatch):
     cl = AsyncMock()
-    cl.side_effect = ValueError("Username not found")
+    cl.side_effect = chats.telethon.errors.UsernameNotOccupiedError(request=None)
 
     monkeypatch.setattr(chats, "get_client", lambda account=None: cl)
     monkeypatch.setattr(chats, "ensure_connected", AsyncMock())
 
-    res = await resolve_username("unknown_user_404")
-    assert "error" in res.lower()
+    with pytest.raises(chats.ToolError, match="USERNAME_NOT_OCCUPIED"):
+        await resolve_username("unknown_user_404")

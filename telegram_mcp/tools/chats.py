@@ -465,7 +465,11 @@ async def enable_forum_topics(
             title = sanitize_name(getattr(entity, "title", str(chat_id)))
             return f"Forum topics already enabled for {title}."
 
-        await cl(functions.channels.ToggleForumRequest(channel=entity, enabled=True, tabs=tabs))
+        await cl(
+            functions.channels.ToggleForumRequest(
+                channel=entity, enabled=True, tabs=tabs, sidebar=False
+            )
+        )
         # Keep the resolved entity in sync for callers/tests that reuse it.
         try:
             entity.forum = True
@@ -1064,10 +1068,17 @@ async def search_public_chats(query: str, limit: int = 20, account: Optional[str
         all_entities = result.chats + result.users
         if is_chat_allowlist_enabled() or is_chat_blocklist_enabled():
             all_entities = [e for e in all_entities if is_chat_allowed(get_marked_id(e), e)]
-        entities = [format_entity(e) for e in all_entities]
+        entities = []
+        for entity in all_entities:
+            item = format_entity(entity)
+            if isinstance(entity, types.Channel):
+                item["type"] = "group" if entity.megagroup else "channel"
+                if entity.username:
+                    item["username"] = entity.username
+            entities.append(item)
         return json.dumps(entities, indent=2, ensure_ascii=False)
     except Exception as e:
-        return log_and_format_error("search_public_chats", e, query=query, limit=limit)
+        raise ToolError(log_and_format_error("search_public_chats", e)) from None
 
 
 def normalize_username(username: str) -> str:
@@ -1100,10 +1111,10 @@ async def resolve_username(username: str, account: Optional[str] = None) -> str:
     try:
         clean_user = normalize_username(username)
         if not clean_user:
-            return "Invalid username: must be a non-empty alphanumeric username."
+            raise ToolError("Invalid username: must be a non-empty alphanumeric username.")
 
         if is_chat_blocked(clean_user):
-            return check_chat_access(clean_user)
+            raise ToolError(check_chat_access(clean_user))
 
         cl = get_client(account)
         await ensure_connected(cl)
@@ -1136,7 +1147,7 @@ async def resolve_username(username: str, account: Optional[str] = None) -> str:
         if (is_chat_allowlist_enabled() or is_chat_blocklist_enabled()) and not is_chat_allowed(
             peer_id, entity
         ):
-            return check_chat_access(peer_id, entity)
+            raise ToolError(check_chat_access(peer_id, entity))
         if users:
             u = users[0]
             entity_info.update(
@@ -1162,8 +1173,10 @@ async def resolve_username(username: str, account: Optional[str] = None) -> str:
             )
 
         return json.dumps(entity_info, indent=2, ensure_ascii=False)
+    except ToolError:
+        raise
     except Exception as e:
-        return log_and_format_error("normalize_username", "resolve_username", e, username=username)
+        raise ToolError(log_and_format_error("resolve_username", e)) from None
 
 
 @mcp.tool(

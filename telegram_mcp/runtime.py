@@ -1627,6 +1627,9 @@ def _is_flood_wait(error: Exception) -> bool:
         return False
 
 
+SCHEMA_MISMATCH_PREFIX = "MTProto schema mismatch"
+
+
 def _is_schema_drift(error: Exception) -> bool:
     """True for TypeNotFoundError — the installed TL schema is older than what the server sends."""
     try:
@@ -1733,7 +1736,7 @@ def log_and_format_error(
     # indistinguishable from "no such user/chat" and sends debugging the wrong way.
     if _is_schema_drift(error):
         return (
-            f"MTProto schema mismatch: the installed Telethon does not know an object the "
+            f"{SCHEMA_MISMATCH_PREFIX}: the installed Telethon does not know an object the "
             f"server sent. This is NOT a missing user or chat — the data arrived, "
             f"parsing it failed. Upgrade Telethon; if it is already the latest release, its "
             f"schema is behind the current layer (code: {error_code})."
@@ -2577,11 +2580,14 @@ async def _resolve_with_retries(
         try:
             return await get(identifier)
         except ValueError as error:
+            if isinstance(error.__cause__, telethon.errors.UsernameNotOccupiedError):
+                raise
             last_error = error
             try:
                 await client.get_dialogs()
-            except (BotMethodInvalidError, Exception):
-                pass
+            except Exception as warm_error:
+                if _is_schema_drift(warm_error):
+                    raise
             try:
                 return await get(identifier)
             except ValueError as error:
@@ -2591,11 +2597,14 @@ async def _resolve_with_retries(
         try:
             return await get(identifier)
         except ValueError as error:
+            if isinstance(error.__cause__, telethon.errors.UsernameNotOccupiedError):
+                raise
             last_error = error
             try:
                 await client.get_dialogs()
-            except (BotMethodInvalidError, Exception):
-                pass
+            except Exception as warm_error:
+                if _is_schema_drift(warm_error):
+                    raise
             try:
                 return await get(identifier)
             except ValueError as error:
