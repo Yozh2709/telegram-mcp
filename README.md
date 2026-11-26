@@ -9,14 +9,28 @@
 
 A Telegram integration for Claude, Cursor, and other MCP-compatible clients. It exposes Telegram account, chat, message, contact, media, folder, and admin operations through the [Model Context Protocol](https://modelcontextprotocol.io/) using [Telethon](https://docs.telethon.dev/).
 
-Message-reading tools now default to bounded compact JSON: shared `u1` author
-and `c1` chat legends, text previews, message-link bases and safe continuation.
-`search_messages_batch` shares the budget and removes duplicate messages across
-queries. Use `details=true` for complete legacy fields.
-Sender filtering accepts user or posting-channel IDs through `author_id`.
-Pages use their actual JSON size, short local pacing is queued, and
-`search_chats` finds dialogs by name without dumping the full chat list.
-See [compact output and pagination](COMPACT-OUTPUT.md) for parameters and examples.
+## This Fork
+
+Fork of [chigwell/telegram-mcp](https://github.com/chigwell/telegram-mcp) that connects **directly via your personal Telegram user session (Telethon) — no bot or BotFather required** — with compact bounded message output, batched search, sender filtering, local FloodGate pacing queue, and chat discovery without dumping all dialogs.
+
+- [Инструкция на русском (установка и запуск через личную сессию без бота)](README-FORK-RU.md)
+- [Compact output, batch search, and pagination details](COMPACT-OUTPUT.md)
+
+Install this fork from source:
+
+```bash
+git clone --branch codex/compact-message-output https://github.com/Yozh2709/telegram-mcp.git
+cd telegram-mcp
+uv sync
+```
+
+Summary of fork enhancements:
+
+- Message-reading tools default to bounded compact JSON: shared `u1` author and `c1` chat legends, text previews, message-link bases, and safe continuation (`details=true` restores complete legacy fields).
+- `search_messages_batch` shares the character budget and removes duplicate messages across queries.
+- Sender filtering accepts user or posting-channel IDs through `author_id`.
+- Pages and context windows are sized from their actual serialized JSON, short local FloodGate pacing is queued (up to 20s), and `search_chats` finds dialogs by name without dumping the full chat list.
+- Updated to `telethon>=1.46.0` with explicit search failure reporting.
 
 ## 🤖 MCP in Action
 
